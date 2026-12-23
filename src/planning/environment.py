@@ -91,7 +91,7 @@ class Environment:
     ):
         """A region to reach within `interval`, or one of `any_of`, and
         stay in for `dwell` more steps (0: reaching it is enough)."""
-        if type(dwell) is not int or dwell < 0:
+        if isinstance(dwell, bool) or not isinstance(dwell, int) or dwell < 0:
             raise ValueError("goal dwell must be a nonnegative integer")
         names = self._alternatives("goal", name, x_range, y_range, any_of)
         self.goal = (interval, names)
