@@ -2,7 +2,8 @@
 
 A floor block and an upper block leave two gaps to the goal: a narrow slit
 between them (short) and the open room above the upper block (around,
-longer). STLCG requires a fixed margin on the mean path; pdSTL requires an
+longer). The robot must enter the goal and hold it for any configured
+dwell. STLCG requires a fixed margin on the mean path; pdSTL requires an
 exact score. Both then spend the least effort. Each method plans from both
 gaps, keeps one plan by its own rule, and the plan is executed open loop under
 noise (Monte Carlo, the same draws for every plan).
@@ -38,7 +39,13 @@ from planning.runners import (
     setup_problem,
 )
 from utils import load_config
-from visualization.risk_aversion import LABELS, plot_risk_aversion
+from visualization.risk_aversion import (
+    LABELS,
+    first_arrival,  # noqa: F401  (public API)
+    plot_risk_aversion,
+    plot_risk_aversion_column,
+    plot_risk_aversion_paper,
+)
 
 CONFIG = "configs/scenarios/reach_avoid/risk_aversion.yaml"
 OUTPUTS = RESULTS_DIR / "risk_aversion"
@@ -327,7 +334,13 @@ def validate(cfg, picks):
     selected = []
     for (method, noise), pick in picks.items():
         result = evaluate(cfg, pick["controls"], noise)
-        selected.append({**_public(pick), **result})
+        selected.append(
+            {
+                **_public(pick),
+                "goal_dwell": cfg["goal"].get("dwell", 0),
+                **result,
+            }
+        )
         print(
             f"{method:9s} {noise:6s} {pick['gap']:6s} "
             f"success {100 * result['success']:5.1f}% "
@@ -372,17 +385,30 @@ def load_outputs(method):
     return rows, plans
 
 
+def _check_dwell(cfg, saved):
+    """Old opt-planning results without a dwell field used reach-only."""
+    expected = cfg["goal"].get("dwell", 0)
+    for rows, _ in saved:
+        if any(int(row.get("goal_dwell", 0)) != expected for row in rows):
+            raise ValueError(
+                "Saved goal dwell differs from the configuration. "
+                "Rerun both planners before generating the report."
+            )
+
+
 def table(cfg, *saved):
     """One row per uncertainty level and method; CSV and Markdown.
 
     `saved` holds one `load_outputs` result per method.
     """
+    _check_dwell(cfg, saved)
     uncertainty = cfg["uncertainty"]
     rows = []
     for r in (row for rows, _ in saved for row in rows):
         rows.append(
             {
                 "noise": r["noise"],
+                "goal_dwell": cfg["goal"].get("dwell", 0),
                 "position_std_cm": round(
                     100 * uncertainty["position_std_m"][r["noise"]]
                 ),
@@ -414,11 +440,7 @@ def table(cfg, *saved):
 
 
 def belief(cfg, controls, noise):
-    """Mean and covariance of the open-loop plan at one noise level.
-
-    Cut at arrival, the first step the mean is inside the goal: the formula
-    asks only to reach the goal, so the plan is free to move on afterwards.
-    """
+    """Show the full horizon, since safety still applies after goal entry."""
     s = evaluation_problem(cfg, noise)
     mean, cov = s.state
     means, covs = [mean], [cov]
@@ -428,33 +450,25 @@ def belief(cfg, controls, noise):
         covs.append(cov)
     mean = torch.stack(means).cpu().numpy()[:, :2]
     cov = torch.stack(covs).cpu().numpy()[:, :2, :2]
-    arrival = first_arrival(cfg, mean)
-    end = len(mean) if arrival is None else arrival + 1
-    return mean[:end], cov[:end]
-
-
-def first_arrival(cfg, mean):
-    """First step at which the path `mean` [T, >=2] is inside the goal."""
-    (gx0, gx1), (gy0, gy1) = cfg["goal"]["x_range"], cfg["goal"]["y_range"]
-    inside = (
-        (mean[:, 0] >= gx0)
-        & (mean[:, 0] <= gx1)
-        & (mean[:, 1] >= gy0)
-        & (mean[:, 1] <= gy1)
-    )
-    hits = np.flatnonzero(inside)
-    return int(hits[0]) if len(hits) else None
+    return mean, cov
 
 
 def figure(cfg, *saved, methods=("stlcg", "pdstl")):
     """Plot both plans per noise level from the saved results."""
+    _check_dwell(cfg, saved)
     plans = {k: v for _, p in saved for k, v in p.items()}
-    picked = {(r["method"], r["noise"]): r for rows, _ in saved for r in rows}
     beliefs = {
         (m, n): belief(cfg, plans[f"{m}/{n}"], n)
         for m in methods
         for n in cfg["noise"]
     }
-    success = {k: float(r["success"]) for k, r in picked.items()}
-    path = plot_risk_aversion(cfg, beliefs, success, OUTPUTS, methods)
+    for stem, width in cfg["figure"]["widths_in"].items():
+        path = plot_risk_aversion(
+            cfg, beliefs, OUTPUTS, methods, width=width, stem=stem
+        )
+        print(f"wrote {path}", flush=True)
+    path = plot_risk_aversion_column(cfg, beliefs, OUTPUTS, methods)
     print(f"wrote {path}", flush=True)
+    if {"low", "high"} <= cfg["noise"].keys():
+        path = plot_risk_aversion_paper(cfg, beliefs, OUTPUTS, methods)
+        print(f"wrote {path}", flush=True)

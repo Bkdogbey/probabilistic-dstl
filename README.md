@@ -130,8 +130,15 @@ with a 95% interval, and the figure shows both.
 `configs/scenarios/reach_avoid/risk_aversion.yaml`: a 10 m room with a floor block
 and an upper block. Two gaps lead to the goal: a 0.3 m slit between the blocks
 (short) and the open room above the upper block (around, longer). The task is
-G[0,H](inside the room ∧ outside both blocks) ∧ F[0,H] goal, with a double
-integrator driven open loop.
+G[1,H](inside the room ∧ outside both blocks) ∧ F[1,H] goal. The double
+integrator runs open loop. Safety applies through step 60, including steps
+after goal entry.
+
+The default `goal.dwell: 0` requires one goal sample. For a one-second hold,
+set `dwell: 5` inside the `goal` mapping. The goal term becomes
+F[1,55] G[0,5] goal, requiring six consecutive samples at 0.2 s intervals.
+After changing dwell, rerun both planners before generating the report.
+The report rejects saved rows with a different dwell setting.
 
 Uncertainty levels are the robot's 1σ position spread after 10 s of open-loop
 driving (5, 20 and 50 cm); `risk_aversion.load` turns each into the process noise q
@@ -152,21 +159,25 @@ run Monte Carlo and save one method; block 8 (`RiskAversionReport`) writes the t
 and figure from the saved plans, so re-plotting does not re-plan. Set
 `PDSTL_DEVICE=cpu` to force the CPU.
 
-Results go to `outputs/risk_aversion/` (`table.md`, `figure.pdf`, `plans.pt`, …).
-On CPU the run is deterministic.
+Results go to `outputs/risk_aversion/`. The report writes `table.md` and
+`table.csv`, plus PDF and PNG versions of `figure`, `figure_narrow` and
+`figure_column` for all three levels. `figure_paper.pdf` and
+`figure_paper.png` show low and high noise over the full 12 s horizon.
+The ellipses show marginal 95% position regions for pdSTL.
 
-Results (5000 runs per cell, 95% Clopper–Pearson interval):
+Reach-only results on CPU with PyTorch 2.8.0 and seed 7, using 5000
+rollouts per cell and 95% Clopper–Pearson intervals.
 
 | Uncertainty | STLCG gap | STLCG success | pdSTL gap | pdSTL success | pdSTL ρ̲_φ |
 |---|---|---|---|---|---|
-| low (5 cm) | slit | 97.0% [96.5, 97.5] | slit | 100.0% [99.9, 100.0] | 1.000 |
-| medium (20 cm) | slit | 60.5% [59.2, 61.9] | around | 99.9% [99.8, 100.0] | 0.998 |
-| high (50 cm) | slit | 31.6% [30.3, 32.9] | around | 95.7% [95.1, 96.2] | 0.785 |
+| low (5 cm) | slit | 96.3% [95.7, 96.8] | slit | 100.0% [99.9, 100.0] | 1.000 |
+| medium (20 cm) | slit | 59.8% [58.4, 61.1] | around | 99.9% [99.8, 100.0] | 0.998 |
+| high (50 cm) | slit | 31.4% [30.1, 32.7] | around | 95.7% [95.1, 96.2] | 0.785 |
 
 STLCG plans once, noise-free, so the same plan is evaluated at every level.
-At high uncertainty no plan reaches ρ̲_φ = 0.99 within the horizon, so pdSTL
-returns its best plan (0.785). ρ̲_φ is a robustness, not a probability (see
-*Scope* below); success is the Monte Carlo rate.
+At high uncertainty neither pdSTL candidate reaches the target of 0.99.
+The planner returns the detour with a lower robustness score of 0.785.
+Success is the empirical fraction of rollouts satisfying the full task.
 
 ## Lane change and merge
 

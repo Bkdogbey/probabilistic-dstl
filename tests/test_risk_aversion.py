@@ -20,6 +20,31 @@ def test_config_loads_with_three_increasing_uncertainty_levels(cfg):
     assert set(cfg["gaps"]) == {"slit", "around"}
 
 
+def test_risk_aversion_defaults_to_reach_only_and_allows_a_hold(cfg):
+    assert cfg["goal"]["dwell"] == 0
+    for method in cfg["methods"]:
+        reach = risk_aversion.problem(cfg, method, "high")
+        assert "♢_[1, 60](goal)" in str(reach.spec)
+        hold = {**cfg, "goal": {**cfg["goal"], "dwell": 5}}
+        task = risk_aversion.problem(hold, method, "high")
+        assert "♢_[1, 55](□_[0, 5](goal))" in str(task.spec)
+
+
+def test_report_rejects_mixed_dwell_settings(cfg):
+    saved = ([{"goal_dwell": "5"}], {})
+    for report in (risk_aversion.table, risk_aversion.figure):
+        with pytest.raises(ValueError, match="Saved goal dwell"):
+            report(cfg, saved)
+
+
+def test_figure_shows_the_full_safety_horizon_after_goal_entry(cfg):
+    s = risk_aversion.evaluation_problem(cfg, "low")
+    u = risk_aversion.initial_guess(s.cfg, s.dyn, cfg["gaps"]["slit"])
+    mean, cov = risk_aversion.belief(cfg, u, "low")
+    assert risk_aversion.first_arrival(cfg, mean) < cfg["H"]
+    assert len(mean) == len(cov) == cfg["H"] + 1
+
+
 def _mean_path(s, controls):
     state, means = s.state[0], [s.state[0]]
     for control in controls:
@@ -172,7 +197,18 @@ def test_table_and_figure_build_from_saved_results(cfg, tmp_path, monkeypatch):
     saved = [risk_aversion.load_outputs(m) for m in cfg["methods"]]
     risk_aversion.table(cfg, *saved)
     risk_aversion.figure(cfg, *saved)
-    for name in ("table.csv", "table.md", "figure.png", "figure.pdf"):
+    for name in (
+        "table.csv",
+        "table.md",
+        "figure.png",
+        "figure.pdf",
+        "figure_narrow.png",
+        "figure_narrow.pdf",
+        "figure_column.png",
+        "figure_column.pdf",
+        "figure_paper.png",
+        "figure_paper.pdf",
+    ):
         assert (tmp_path / name).stat().st_size > 0
     assert len((tmp_path / "table.md").read_text().splitlines()) == 2 + 6
 
