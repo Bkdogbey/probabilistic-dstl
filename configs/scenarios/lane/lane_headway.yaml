@@ -14,8 +14,8 @@ observation:
   ego_std: [0.1, 0.1, 0.1, 0.1]
   traffic_std: [0.1, 0.1, 0.1, 0.1]
 
-# Road and traffic. `lead` brakes at 4 s and the cars behind follow at 5 s;
-# the planner is not told: it predicts constant speeds and replans from the
+# Road and traffic. No car brakes: true traffic drives at constant speed plus
+# process noise; the planner predicts constant speeds and replans from the
 # measurements.
 road: {y_min: -1.8, y_max: 5.4, lane_divider: 1.8}
 # Parallel on-ramp: no merging before the gore, then a 50 m full-width lane
@@ -24,18 +24,15 @@ ramp: {gore_x: 20.0, start_x: 70.0, end_x: 160.0}
 goal: {x_range: [-10.0, 200.0], y_range: [1.8, 5.4]}
 ego_vehicle: {width: 4.5, height: 1.8}
 traffic:
-  - {name: lead, x0: 30.0, y: 3.6, speed: 14.0, width: 4.5, height: 1.8,
-     brake: {at: 4.0, duration: 2.0, decel: 2.0}}
+  - {name: lead, x0: 30.0, y: 3.6, speed: 14.0, width: 4.5, height: 1.8}
   - {name: lead_2, x0: 60.0, y: 3.6, speed: 15.0, width: 4.5, height: 1.8}
   - {name: lead_3, x0: 90.0, y: 3.6, speed: 16.0, width: 4.5, height: 1.8}
-  - {name: rear, x0: -30.0, y: 3.6, speed: 14.5, width: 4.5, height: 1.8,
-     brake: {at: 5.0, duration: 2.0, decel: 2.0}}
-  - {name: rear_2, x0: -55.0, y: 3.6, speed: 14.5, width: 4.5, height: 1.8,
-     brake: {at: 5.0, duration: 2.0, decel: 2.0}}
+  - {name: rear, x0: -30.0, y: 3.6, speed: 14.5, width: 4.5, height: 1.8}
+  - {name: rear_2, x0: -55.0, y: 3.6, speed: 14.5, width: 4.5, height: 1.8}
 traffic_q_std: 0.005
-# The filter allows longitudinal acceleration of this std (m/s^2, the
-# brake size) so its estimate can follow a braking car; the planner still
-# predicts constant velocity from that estimate.
+# The filter allows longitudinal acceleration of this std (m/s^2) so its
+# estimate could follow a car that changes speed; the planner still predicts
+# constant velocity from that estimate.
 traffic_filter_accel_std: 2.0
 traffic_cov_scale: 0.01
 safety_margin: {longitudinal: 0.5, lateral: 0.2}
@@ -48,8 +45,8 @@ task:
   target_center: 3.6
   target_tolerance: 1.2
   start_window_seconds: [2.5, 5.0]
-  dwell_seconds: 1.0
-  settle_seconds: 4.0         # keep driving after the dwell to see reactions
+  dwell_seconds: 0.6
+  settle_seconds: 0.0         # the run ends when the merge is complete
   settle_lateral_speed: 0.3   # |vy| bound [m/s] once in the target lane
 speed_bounds: [0.0, 25.0]
 accel_bounds:

@@ -702,6 +702,7 @@ def summarize(result, env, dt):
             if low <= state.ego_true[1] <= high
         ]
         rows["Minimum lead gap in lane [m]"] = min(gaps) if gaps else None
+    rows["Lower bound before entry"] = _lower_bound_before_entry(result, env)
     rows["Lowest window score"] = min(scores) if scores else None
     if alphas and alphas[0] is not None:
         rows["Windows meeting alpha"] = float(
@@ -727,6 +728,30 @@ def summarize(result, env, dt):
         }
     )
     return rows
+
+
+def _lower_bound_before_entry(result, env):
+    """Lower bound of the window whose control first put the ego in the lane.
+
+    k is the first state whose true footprint overlaps the main lane; the
+    window k - 1 chose the control that led to it.
+
+    Returns:
+        window_plans[k - 1].hard_interval[0], or None if the ego never
+        entered or started in the lane (k = 0).
+    """
+    low, high = lane_headway_overlap(env.metadata)
+    entry = next(
+        (
+            k
+            for k, state in enumerate(result.states)
+            if low <= state.ego_true[1] <= high
+        ),
+        None,
+    )
+    if not entry:
+        return None
+    return result.window_plans[entry - 1].hard_interval[0]
 
 
 def batch(config_path, seeds, *, save=True, budget_ms=200.0, max_steps=None):
@@ -874,7 +899,7 @@ LANE_DIR = "configs/scenarios/lane"
 # Paper figure: one simulation frame per scene, (name, title, time in s).
 # The first is drawn full width, the next two side by side. The exact specs
 # at t = 0 (absolute deadlines, kept by every replan), for the caption:
-#   A: G[0,6] safe AND M(1 s, [2.6, 4.0] s)
+#   A: G[0,6] safe AND M(0.6 s, [2.6, 4.4] s)
 #   C: G[0,6] safe AND (M(0.6 s, [0.8, 3.4] s) OR F[2.4,4.0] G[0,inf) stop)
 #   M(d, I) = F_I (G[0,d] lane AND F[d,d] x <= x_end
 #                  AND G[d,inf) (lane AND |v_y| <= 0.3))
@@ -885,11 +910,11 @@ FIGURE_SCENES = (
     # (scene, title, frame time in s or None for when the task was done on
     #  truth, ego ghost times in s, score label). The formulas go in the
     #  caption.
-    ("merge", "(a) Merge", 4.8, (0, 1.6, 3.2), "(a) merge"),
+    ("merge", "(a) Merge", None, (0, 1.6), "(a) merge"),
     ("merge_or_yield", "(b) Dense traffic", None, (0, 0.8), "(b) dense"),
     ("merge_or_yield_gap", "(c) One open gap", None, (0, 1.2), "(c) gap"),
 )
-# The braking car whose brake time is marked in the score panel.
+# The car whose brake time, if it brakes, is marked in the score panel.
 FIGURE_EVENT_CAR = "lead"
 # Rows of the paper table (scene, row name).
 TABLE_SCENES = (
@@ -906,7 +931,7 @@ def paper_figure(scenes=FIGURE_SCENES, *, save=True, show=False):
     Run each scene once first (main.py saves outputs/<name>.pt).
     The first scene is the wide frame, the others short frames, and a last
     panel plots each run's per-window lower score. The event car's brake
-    time in the first scene is marked in that panel.
+    time in the first scene, if that car brakes, is marked in that panel.
 
     Args:
         scenes: Rows like FIGURE_SCENES.
@@ -932,6 +957,11 @@ def paper_figure(scenes=FIGURE_SCENES, *, save=True, show=False):
     cfg = load_config(f"{LANE_DIR}/lane_{scenes[0][0]}.yaml")
     car = next(c for c in cfg["traffic"] if c["name"] == FIGURE_EVENT_CAR)
     letter = scenes[0][4].split()[0]
+    events = (
+        ((car["brake"]["at"], f"{FIGURE_EVENT_CAR} brakes {letter}"),)
+        if "brake" in car
+        else ()
+    )
     figures = {}
     for key, stem, column in (
         ("two_column", "lane_paper", False),
@@ -941,9 +971,7 @@ def paper_figure(scenes=FIGURE_SCENES, *, save=True, show=False):
             panels,
             dt=cfg["dt"],
             alpha=cfg["planner"].get("alpha"),
-            events=(
-                (car["brake"]["at"], f"{FIGURE_EVENT_CAR} brakes {letter}"),
-            ),
+            events=events,
             column=column,
             save_path=output_path(stem, ".pdf") if save else None,
             show=show,

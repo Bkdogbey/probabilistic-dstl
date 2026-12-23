@@ -22,6 +22,7 @@ from planning.environment import (
     lane_contains_footprint,
     lane_goal_reached,
     lane_has_collision,
+    lane_headway_overlap,
     lane_headway_violated,
     lane_lead_gap,
     lane_local_window,
@@ -215,9 +216,9 @@ def test_positive_dwell_requires_a_transition():
 
 
 def test_credited_merge_dwell_must_finish_by_deadline():
-    env = build_lane_merge_environment(
-        load_config("configs/scenarios/lane/lane_merge.yaml")
-    )
+    cfg = load_config("configs/scenarios/lane/lane_merge.yaml")
+    cfg["task"]["dwell_seconds"] = 1.0
+    env = build_lane_merge_environment(cfg)
     end = env.metadata["task"]["start_end_steps"][1]
     window = lane_local_window(env, end - 2, streak=4)
     ego = torch.zeros(1, 7, 4)
@@ -740,6 +741,37 @@ def test_lane_save_and_live_observer(
     plt.close("all")
 
 
+def test_lower_bound_before_entry_is_the_window_that_entered():
+    cfg = load_config("configs/scenarios/lane/lane_merge.yaml")
+    s = lane.build(cfg, device="cpu")
+    base = lane.initial_state_of(s, generator=lane._generator(s))
+    low, _ = lane_headway_overlap(s.env.metadata)
+
+    def run(ys):
+        states = [
+            base._replace(ego_true=torch.tensor([10.0 * k, y, 18.0, 0.0]))
+            for k, y in enumerate(ys)
+        ]
+        plans = [
+            SimpleNamespace(
+                planning_time=0.01,
+                replanning_time=0.1,
+                hard_interval=(score, 1.0),
+                alpha=0.95,
+            )
+            for score in (0.1, 0.2, 0.3, 0.4)[: len(ys) - 1]
+        ]
+        result = MPCResult(states, torch.zeros(len(plans), 2), plans, "x")
+        return lane.summarize(result, s.env, cfg["dt"])[
+            "Lower bound before entry"
+        ]
+
+    # First overlap at state 2, so window 1 led to it.
+    assert run([0.0, low - 0.1, low, 3.6]) == pytest.approx(0.2)
+    assert run([0.0, 0.0, 0.0]) is None  # never entered
+    assert run([3.6, 3.6, 3.6]) is None  # started in the lane (k = 0)
+
+
 @pytest.mark.slow
 def test_default_lane_completes_with_physical_controls():
     cfg = load_config("configs/scenarios/lane/lane_change.yaml")
@@ -837,11 +869,18 @@ def test_c_open_traffic_completes_merge_branch():
 
 
 def _assert_settled_in_lane(result, task, cfg):
-    """The run kept going past the dwell and left the ego settled in lane."""
+    """The run kept going past the dwell and left the ego settled in lane.
+
+    The run ends settle_steps after completion, or later (up to the window's
+    last finish) if |v_y| was still above the settle bound then.
+    """
     final = result.states[-1]
     assert final.true_completed is not None
-    assert len(result.window_plans) == (
-        final.true_completed + task["settle_steps"]
+    settled_by = final.true_completed + task["settle_steps"]
+    assert (
+        settled_by
+        <= len(result.window_plans)
+        <= max(settled_by, task["start_end_steps"][1])
     )
     y, vy = float(final.ego_true[1]), float(final.ego_true[3])
     assert abs(y - task["target_center"]) <= task["target_tolerance"]
@@ -1005,6 +1044,7 @@ def test_scripted_braking_slows_only_the_true_car_and_never_reverses():
     assert lane_traffic_acceleration(traffic, 1.0) == [-2.0, 0.0]
     assert lane_traffic_acceleration(traffic, 1.5) == [0.0, 0.0]
     cfg = load_config("configs/scenarios/lane/lane_merge.yaml")
+    cfg["traffic"][0]["brake"] = {"at": 4.0, "duration": 2.0, "decel": 2.0}
     s = lane.build(cfg, device="cpu")
     state = lane.initial_state_of(s, generator=lane._generator(s))
     brake = cfg["traffic"][0]["brake"]
@@ -1103,6 +1143,7 @@ def test_filter_follows_a_braking_lead_only_with_acceleration_noise(
 ):
     cfg = load_config("configs/scenarios/lane/lane_merge.yaml")
     cfg["traffic_filter_accel_std"] = accel_std
+    cfg["traffic"][0]["brake"] = {"at": 4.0, "duration": 2.0, "decel": 2.0}
     s = lane.build(cfg, device="cpu")
     state = lane.initial_state_of(s, generator=lane._generator(s))
     state = state._replace(traffic_true=state.traffic_mean.clone())

@@ -218,9 +218,10 @@ settings, independent of `q_std` and `traffic_q_std` (process noise).
 
 `traffic_filter_accel_std` (m/s^2, default 0) adds white-noise longitudinal
 acceleration to the traffic noise the Kalman filter assumes, so its estimate
-follows a car that brakes without warning. The merge configs set it to the
-brake size, 2.0. The true traffic and the planner's constant-velocity
-prediction keep `traffic_q_std`.
+follows a car that brakes without warning (`brake:` on a traffic car in the
+YAML; no shipped scene uses it now). The merge configs set it to 2.0. The
+true traffic and the planner's constant-velocity prediction keep
+`traffic_q_std`.
 
 The planner uses posterior means/covariances and estimates dwell progress
 from the posterior mean. The physical monitor independently tracks true dwell
@@ -297,15 +298,16 @@ The on-ramp merge has one YAML per STL specification:
 
 | Block | YAML | Specification | What to look for |
 | --- | --- | --- | --- |
-| `LaneMerge` | `lane_merge.yaml` | A: safe, merge in the window, dwell, stay settled | merges; closes on the braking lead |
+| `LaneMerge` | `lane_merge.yaml` | A: safe, merge in the window, dwell, stay settled | merges; run ends at completion |
 | `LaneBatch` only | `lane_headway.yaml` | B: A + gap to `lead` ≥ 22 m once touching the lane | same scene, keeps the gap |
 | `LaneMergeOrYield` | `lane_merge_or_yield.yaml` | C: A's merge, or stop in the yield region | dense traffic: stops |
 | `LaneMergeOrYieldGap` | `lane_merge_or_yield_gap.yaml` | C, same rule | one open gap: merges |
 | `LaneBatch` | all four | 20 seeds, no plots | outcome and timing table |
 
 A and B share their scene and seed, as do the two C scenes; only the rule (or
-only the traffic) differs. In A/B the `lead` car brakes at 4 s (`brake:` in
-the YAML); the planner is not told and replans from measurements. Each run
+only the traffic) differs. A and B score only the merge: no car brakes, the
+dwell is 0.6 s and the run ends when the merge is complete (settled in the
+lane after the dwell). Each run
 shows the run figure, a snapshot figure naming every car, and a results
 table, and saves them with the `.pt` result in `outputs/`. Leave live
 drawing (`lane.simulate(..., live_optimization=True)`) off when reading

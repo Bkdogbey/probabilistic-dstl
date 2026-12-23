@@ -12,7 +12,7 @@ LANE = "configs/scenarios/lane"
 # Lane merge. lane.simulate(..., live_optimization=True) draws each replan
 # (slower; leave it off for timings).
 
-# 1. Merge (A); the lead brakes at 4 s.
+# 1. Merge (A); the run ends when the merge is complete.
 with skip_run("run", "LaneMerge") as check, check():
     name = "lane_merge"
     cfg = load_config(f"{LANE}/{name}.yaml")
