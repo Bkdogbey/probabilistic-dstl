@@ -92,14 +92,41 @@ class Maxish(torch.nn.Module):
 def _reduce_bounds(operation, x, beta, dim=1, keepdim=True):
     """Min/max-reduce bound pairs, shifting by log(n)/beta to stay sound."""
     reduced = operation(x, beta, dim=dim, keepdim=keepdim)
+    return _sound_shift(operation, reduced, x.shape[dim], beta)
+
+
+def _sound_shift(operation, reduced, n, beta):
+    """Shift a normalized reduction of n bound pairs by log(n)/beta (Eq. (16))."""
     if beta is None:
         return reduced
-    shift = math.log(x.shape[dim]) / beta
+    shift = math.log(n) / beta
     if isinstance(operation, Minish):
         # Normalized soft-min overshoots min: pull the lower down.
         return _pair(reduced[..., 0] - shift, reduced[..., 1])
     # Normalized soft-max undershoots max: push the upper up.
     return _pair(reduced[..., 0], reduced[..., 1] + shift)
+
+
+def _fold_bounds(operation, reduced, count, x, beta):
+    """Add one value x [B, 1, 2] to a reduction of `count` values.
+
+    `reduced` is the normalized reduction (Eq. (15), before the shift) of
+    the values so far. The result is the normalized reduction of all
+    count + 1 values with equal weights, as one reduction over them would
+    give; exact mode keeps the running min or max.
+    """
+    if beta is None:
+        return operation(torch.cat([reduced, x], dim=1), None)
+    sign = -1.0 if isinstance(operation, Minish) else 1.0
+    # log sum exp(sign * beta * v) over the values so far, then add x.
+    total = torch.logsumexp(
+        torch.cat(
+            [sign * beta * reduced + math.log(count), sign * beta * x], dim=1
+        ),
+        dim=1,
+        keepdim=True,
+    )
+    return sign * (total - math.log(count + 1)) / beta
 
 
 # --- Atomic events ------------------------------------------------------------
@@ -314,12 +341,17 @@ class Temporal_Operator(STL_Formula):
         return int(a) if self._unbounded else int(b)
 
     def _initialize_rnn_cell(self, x):
-        """Register pre-filled with the first reversed value; those outputs are dropped."""
+        """Register pre-filled with the first reversed value; those outputs are dropped.
+
+        A window to the trace end also carries its running reduction, the
+        number of values in it, and how many values the register has seen:
+        the pre-fill copies never enter the reduction.
+        """
         h0 = (
             x[:, :1, :].expand(-1, self.rnn_dim, -1).clone()
         )  # [B, rnn_dim, 2]
-        if self._unbounded and not self._suffix:  # [a, inf), a > 0
-            return ((x[:, :1, :], h0), 0.0)
+        if self._unbounded:  # [a, inf): (reduction, count, register, seen)
+            return ((None, 0, h0, 0), 0.0)
         return (h0, 0.0)
 
     def _apply_shift(self, h0, x):
@@ -337,16 +369,30 @@ class Temporal_Operator(STL_Formula):
 
     def _rnn_cell(self, x, hc, beta=None):
         h0, _ = hc
-        if self._suffix:  # [t, end of trace]
-            output = _reduce_bounds(
-                self.operation, torch.cat([h0, x], dim=1), beta
+        if self._unbounded:  # [a, inf): window from a steps ahead to the end
+            reduced, count, register, seen = h0
+            if self._suffix:  # a = 0: the current value enters the window
+                entering, real = x, True
+            else:  # the register's oldest slot holds the value a steps ahead
+                entering, real = register[:, :1, :], seen >= self.rnn_dim
+                register = self._apply_shift(register, x)
+            if real:
+                reduced = (
+                    entering
+                    if count == 0
+                    else _fold_bounds(
+                        self.operation, reduced, count, entering, beta
+                    )
+                )
+                count += 1
+            # Before the window has a value the origin is incomplete and its
+            # output is dropped (see `lookahead`).
+            output = (
+                _sound_shift(self.operation, reduced, count, beta)
+                if count
+                else entering
             )
-            state = (output, None)
-        elif self._unbounded:  # [a, inf), a > 0
-            d0, h0 = h0
-            dh = torch.cat([d0, h0[:, :1, :]], dim=1)
-            output = _reduce_bounds(self.operation, dh, beta)
-            state = ((output, self._apply_shift(h0, x)), None)
+            state = ((reduced, count, register, seen + 1), None)
         else:  # [a, b]: slot rnn_dim-1-k holds the value k steps ahead
             a, b = int(self._interval[0]), int(self._interval[1])
             new_h0 = self._apply_shift(h0, x)

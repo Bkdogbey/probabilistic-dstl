@@ -18,6 +18,7 @@ from pdstl.operators import (
     Negation,
     Or,
     Predicate,
+    STL_Formula,
     Until,
 )
 from pdstl.predicates import (
@@ -689,6 +690,109 @@ def test_unbounded_start_offsets_the_suffix():
     np.testing.assert_allclose(
         got, [min(values[t + 2 :]) for t in range(len(values) - 2)]
     )
+
+
+class _GivenTrace(STL_Formula):
+    """A child formula that returns a fixed [B, T, 2] bound trace."""
+
+    def __init__(self, trace):
+        super().__init__()
+        self.trace = trace
+
+    def robustness_trace(self, belief_trajectory, beta=None, **kwargs):
+        return self.trace
+
+
+def _bound_trace(T, seed):
+    """Random [1, T, 2] bounds with lower <= upper, as a leaf tensor."""
+    rng = np.random.default_rng(seed)
+    lower = rng.uniform(0.0, 0.6, size=T)
+    upper = lower + rng.uniform(0.0, 0.4, size=T)
+    trace = np.stack([lower, upper], axis=1)[None]
+    return torch.tensor(trace, dtype=torch.float64, requires_grad=True)
+
+
+def _direct_window(operator, window, beta):
+    """One origin's window [n, 2] reduced directly: exact min/max per
+    endpoint, or the sound surrogates of Eqs. (15)-(16)."""
+    if beta is None:
+        op = torch.min if operator is Always else torch.max
+        return op(window, dim=0).values
+    return (_sound_min if operator is Always else _sound_max)(window, beta)
+
+
+@pytest.mark.parametrize("operator", [Always, Eventually])
+@pytest.mark.parametrize(
+    "interval", [None, [0, np.inf], [2, np.inf], [5, np.inf]]
+)
+@pytest.mark.parametrize("beta", [None, 3.0, 10.0, 200.0])
+def test_windows_to_the_end_match_a_direct_reduction(operator, interval, beta):
+    # Each origin t reduces exactly the values t + a, ..., T - 1, each once:
+    # both endpoints and their gradients match a direct reduction.
+    T = 12
+    a = 0 if interval is None else int(interval[0])
+    trace = _bound_trace(T, seed=a)
+    weights = torch.rand(T - a, 2, dtype=torch.float64)
+
+    got = operator(_GivenTrace(trace), interval).robustness_trace(
+        None, beta=beta
+    )[0]
+    (got_grad,) = torch.autograd.grad((got * weights).sum(), trace)
+    expected = torch.stack(
+        [
+            _direct_window(operator, trace[0, t + a :], beta)
+            for t in range(T - a)
+        ]
+    )
+    (expected_grad,) = torch.autograd.grad((expected * weights).sum(), trace)
+
+    torch.testing.assert_close(got, expected)
+    torch.testing.assert_close(got_grad, expected_grad)
+
+
+@pytest.mark.parametrize("operator", [Always, Eventually])
+@pytest.mark.parametrize("beta", [3.0, 10.0])
+def test_bounded_windows_still_match_a_direct_reduction(operator, beta):
+    T, (a, b) = 12, (2, 6)
+    trace = _bound_trace(T, seed=7)
+    got = operator(_GivenTrace(trace), [a, b]).robustness_trace(
+        None, beta=beta
+    )[0]
+    expected = torch.stack(
+        [
+            _direct_window(operator, trace[0, t + a : t + b + 1], beta)
+            for t in range(T - b)
+        ]
+    )
+    torch.testing.assert_close(got, expected)
+
+
+@pytest.mark.parametrize("a", [0, 5])
+def test_terminal_sample_is_counted_once(a):
+    # All-true trace: the window from a has 31 - a values, so the smooth
+    # lower is 1 - log(31 - a) / beta. The register pre-fill used to enter
+    # the reduction, counting the last sample a + 1 extra times.
+    T, beta = 31, 10.0
+    trace = torch.ones(1, T, 2)
+    lower = Always(_GivenTrace(trace), [a, np.inf]).robustness_trace(
+        None, beta=beta
+    )[0, 0, 0]
+    assert lower.item() == pytest.approx(1 - np.log(T - a) / beta)
+
+
+@pytest.mark.parametrize("operator", [Always, Eventually])
+@pytest.mark.parametrize(
+    "interval", [None, [0, np.inf], [3, np.inf], [0, 4], [2, 7]]
+)
+@pytest.mark.parametrize("beta", [1.0, 10.0, 200.0])
+def test_smooth_windows_enclose_the_exact_bounds(operator, interval, beta):
+    for seed in range(5):
+        trace = _bound_trace(15, seed).detach()
+        formula = operator(_GivenTrace(trace), interval)
+        exact = formula.robustness_trace(None, beta=None)
+        smooth = formula.robustness_trace(None, beta=beta)
+        assert bool((smooth[..., 0] <= exact[..., 0] + 1e-9).all())
+        assert bool((smooth[..., 1] >= exact[..., 1] - 1e-9).all())
 
 
 # --- 5. Until --------------------------------------------------------------
